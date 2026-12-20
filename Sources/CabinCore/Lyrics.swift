@@ -130,7 +130,7 @@ public enum LyricsService {
 
 /// Persistent cache of LRCLIB `syncedLyrics` strings, keyed by "<artist>|<title>" (lowercased).
 /// Entries may also be hand-imported: LRC (synced) or plain text (shown untimed).
-/// Mirrors `BPMStore`: synchronous load on init, debounced off-main writes. An empty string is a
+/// Synchronous load on init, debounced off-main writes. An empty string is a
 /// deliberate "known miss" so we don't re-hit the network for tracks LRCLIB doesn't have.
 @MainActor
 public final class LyricsStore {
