@@ -70,6 +70,9 @@ public enum TransferConnectionError: Error, Equatable {
     case insecureCipherSuite
     case closed
     case malformedFrame
+    /// A control message encoded past `TransferFrameHeader.maxControlLength`. The peer's framer
+    /// would drop the connection, so it is refused before anything is sent.
+    case frameTooLarge(bytes: Int)
 }
 
 /// A framed, encrypted connection to a peer. Send control messages and chunks; receive them
@@ -127,10 +130,22 @@ public final class TransferConnection: @unchecked Sendable {
     // MARK: Send
 
     public func send(_ message: ControlMessage) async throws {
-        try await send(TransferFrameHeader(kind: .control, length: 0), JSONEncoder().encode(message))
+        try await send(TransferFrameHeader(kind: .control, length: 0), Self.encodeControl(message))
+    }
+
+    /// The control frame body for `message`; throws `frameTooLarge` past the cap.
+    public static func encodeControl(_ message: ControlMessage) throws -> Data {
+        let data = try JSONEncoder().encode(message)
+        guard data.count <= Int(TransferFrameHeader.maxControlLength) else {
+            throw TransferConnectionError.frameTooLarge(bytes: data.count)
+        }
+        return data
     }
 
     public func sendChunk(requestID: UInt32, offset: Int64, data: Data) async throws {
+        guard data.count <= Int(TransferFrameHeader.maxChunkLength) else {
+            throw TransferConnectionError.frameTooLarge(bytes: data.count)
+        }
         try await send(TransferFrameHeader(kind: .chunk, requestID: requestID, offset: UInt64(offset), length: 0), data)
     }
 

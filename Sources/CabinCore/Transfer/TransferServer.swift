@@ -56,6 +56,11 @@ public final class TransferServer: Sendable {
                 case .requestManifest:
                     guard await session.peer != nil else { try await c.send(.failure(TransferFailure(code: .notTrusted, message: "hello first"))); continue }
                     do { try await c.send(.manifest(library.manifest())) }
+                    catch TransferConnectionError.frameTooLarge(let bytes) {
+                        // Tell the peer why instead of a frame its framer would drop.
+                        try await c.send(.failure(TransferFailure(code: .internalError,
+                            message: "The library list is \(bytes >> 20) MB, over the \(TransferFrameHeader.maxControlLength >> 20) MB limit.")))
+                    }
                     catch let e as TransferConnectionError { throw e }
                     catch { try await c.send(.failure(TransferFailure(code: .internalError, message: "\(error)"))) }
                 case .requestFile(let r):
