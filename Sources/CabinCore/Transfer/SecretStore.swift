@@ -19,6 +19,7 @@ public extension SecretStore {
 
 public struct KeychainError: Error, Equatable {
     public var status: OSStatus
+    public init(status: OSStatus) { self.status = status }
 }
 
 /// Generic-password items under one service.

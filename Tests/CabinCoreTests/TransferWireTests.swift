@@ -130,6 +130,18 @@ final class TransferWireTests: XCTestCase {
         }
     }
 
+    /// A Mac with nothing paired and no iCloud secret still advertises (so the iPhone can offer
+    /// the code), but refuses every connection.
+    func testListenerWithNoKeysStartsAndRefuses() async throws {
+        let listener = try TransferListener(keys: [], loopbackOnly: true)
+        let port = try await listener.start { conn in Task { try? await conn.start() } }
+        defer { listener.cancel() }
+        do {
+            _ = try await Self.connect(port: port, key: TransferKey(identity: "acct.v1", secret: SymmetricKey(size: .bits256)))
+            XCTFail("no keys → no handshake")
+        } catch {}
+    }
+
     // MARK: Helpers
 
     static func connect(port: NWEndpoint.Port, key: TransferKey) async throws -> TransferConnection {
