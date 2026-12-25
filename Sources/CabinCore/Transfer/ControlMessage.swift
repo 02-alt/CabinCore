@@ -20,6 +20,14 @@ public enum ControlMessage: Codable, Sendable, Equatable {
     case fileEnd(requestID: UInt32)
     case cancel(requestID: UInt32)
     case failure(TransferFailure)
+    /// Pairing listener only: each side's device and X25519 public key (`PairingHandshake`).
+    case pairKey(PairKeyExchange)
+}
+
+public struct PairKeyExchange: Codable, Sendable, Equatable {
+    public var device: TransferDevice
+    public var publicKey: Data
+    public init(device: TransferDevice, publicKey: Data) { self.device = device; self.publicKey = publicKey }
 }
 
 public struct Hello: Codable, Sendable, Equatable {
