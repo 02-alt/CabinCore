@@ -22,6 +22,9 @@ The Mac side (listener, Settings › iPhone) and the iPhone side (browse, downlo
 - TCP + TLS with a pre-shared key, with `TransferFramer` on top. The 20-byte header is
   `type · requestID · offset · length`. Control frames carry `ControlMessage` JSON (32 MB cap) and chunk frames
   carry file bytes at an offset (4 MB cap).
+  The sender refuses an oversized frame (`frameTooLarge`) instead of letting the peer's framer drop the
+  connection; a manifest over the cap comes back as an `internalError` failure saying so. Playlist entries
+  drop `artworkData` from their track/album refs (covers come from the album entries).
 - **TLS 1.2, not 1.3.** Network.framework fails TLS 1.3 handshakes with external PSKs (`-9858`, macOS 27).
   The connection pins `TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256`, which is forward secret. The server still
   accepts a plain `TLS_PSK_*` suite when a client offers only that, so both ends check the negotiated suite and

@@ -187,3 +187,44 @@ final class TransferModelTests: XCTestCase {
         XCTAssertEqual(back.id, p.id)
     }
 }
+
+struct ArtTrack: Codable, Equatable { var albumID: UUID; var artworkData: Data? }
+struct ArtPlaylist: PortablePlaylist, Equatable {
+    var id = UUID()
+    var name = "Mix"
+    var tracks: [ArtTrack]
+    var coverImageData: Data?
+    var portableKind: PortablePlaylistKind { .playlist }
+    var itemCount: Int { tracks.count }
+    var isSmart: Bool { false }
+    var referencedAlbumIDs: [UUID] { tracks.map(\.albumID) }
+    mutating func remapAlbumIDs(_ map: (UUID) -> UUID?) {}
+}
+
+/// Guards for the 32 MB control frame: a real library's manifest hit 47 MB because playlist
+/// refs carried cover snapshots, and the iPhone's framer dropped the connection.
+final class TransferFrameCapTests: XCTestCase {
+    func testPlaylistEntryStripsRefArtworkButKeepsChosenCover() throws {
+        let album = UUID(), snapshot = Data(repeating: 7, count: 400_000), cover = Data(repeating: 1, count: 50)
+        let p = ArtPlaylist(tracks: [ArtTrack(albumID: album, artworkData: snapshot)], coverImageData: cover)
+        let e = try LibraryManifestBuilder().entry(for: p)
+        XCTAssertLessThan(e.record.count, 10_000)
+        let back = try LibraryManifestBuilder.decodePlaylist(ArtPlaylist.self, from: e, remap: [:])
+        XCTAssertNil(back.tracks[0].artworkData)
+        XCTAssertEqual(back.tracks[0].albumID, album)
+        XCTAssertEqual(back.coverImageData, cover)
+        XCTAssertEqual(back.id, p.id)
+    }
+
+    func testOversizedControlFrameIsRefusedBeforeSending() throws {
+        let big = PlaylistEntry(id: UUID(), name: "Huge", kind: .playlist, itemCount: 1, isSmart: false, albumIDs: [],
+                                record: Data(count: 25 << 20))   // ~33 MB once base64'd
+        let m = LibraryManifest(device: TransferDevice(id: UUID(), name: "Mac"), albums: [], playlists: [big])
+        XCTAssertThrowsError(try TransferConnection.encodeControl(.manifest(m))) { error in
+            guard case TransferConnectionError.frameTooLarge(let bytes) = error else { return XCTFail("\(error)") }
+            XCTAssertGreaterThan(bytes, Int(TransferFrameHeader.maxControlLength))
+        }
+        let small = LibraryManifest(device: m.device, albums: [], playlists: [])
+        XCTAssertNoThrow(try TransferConnection.encodeControl(.manifest(small)))
+    }
+}

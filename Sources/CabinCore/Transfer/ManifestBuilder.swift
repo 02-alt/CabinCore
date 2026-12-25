@@ -123,7 +123,22 @@ public struct LibraryManifestBuilder: Sendable {
         let albums = playlist.referencedAlbumIDs.filter { seen.insert($0).inserted }
         return PlaylistEntry(id: playlist.id, name: playlist.name, kind: playlist.portableKind,
                              itemCount: playlist.itemCount, isSmart: playlist.isSmart, albumIDs: albums,
-                             record: try JSONEncoder().encode(playlist))
+                             record: try Self.strippingRefArtwork(JSONEncoder().encode(playlist)))
+    }
+
+    /// Drops `artworkData` from every item of the record's top-level arrays (playlist tracks,
+    /// set album refs): each is a cover snapshot, often hundreds of KB, and the receiver gets
+    /// covers from the album entries. Top-level fields (a user-chosen cover) are kept.
+    static func strippingRefArtwork(_ record: Data) throws -> Data {
+        guard var root = try JSONSerialization.jsonObject(with: record) as? [String: Any] else { return record }
+        var changed = false
+        for (key, value) in root {
+            guard let items = value as? [[String: Any]],
+                  items.contains(where: { $0["artworkData"] != nil }) else { continue }
+            root[key] = items.map { var item = $0; item.removeValue(forKey: "artworkData"); return item }
+            changed = true
+        }
+        return changed ? try JSONSerialization.data(withJSONObject: root) : record
     }
 
     /// The whole manifest. Albums that can't be read (a file went missing) are left out and
