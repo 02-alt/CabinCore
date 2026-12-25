@@ -45,6 +45,16 @@ public final class FileHashCache: @unchecked Sendable {
         try JSONEncoder().encode(snapshot).write(to: url, options: .atomic)
     }
 
+    /// Size, and SHA-256 only if it's already cached for this exact file version (no hashing).
+    public func cachedDigest(of url: URL) throws -> (size: Int64, sha256: String?) {
+        let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
+        let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+        let modified = (attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        let key = Key(path: url.path, size: size, modified: modified)
+        let hit = lock.withLock { items[url.path] }
+        return (size, hit?.key == key ? hit?.sha256 : nil)
+    }
+
     /// Size and SHA-256 of a file, hashing only when it changed since last time.
     public func digest(of url: URL) throws -> (size: Int64, sha256: String) {
         let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
@@ -64,10 +74,17 @@ public struct LibraryManifestBuilder: Sendable {
     /// The format of a file; defaults to the extension. The Mac can pass an AVFoundation probe
     /// to tell ALAC from AAC inside `.m4a`.
     public var formatProbe: @Sendable (URL) -> AudioFormat
+    /// `.ifCached` builds the manifest without hashing anything new: a file whose hash isn't in
+    /// the cache yet gets an empty `sha256`, and the real one arrives in `FileBegin` when it's
+    /// requested. Hashing a whole library first would keep the iPhone waiting for minutes.
+    public var hashing: Hashing
 
-    public init(hashes: FileHashCache = FileHashCache(),
+    public enum Hashing: Sendable { case always, ifCached }
+
+    public init(hashes: FileHashCache = FileHashCache(), hashing: Hashing = .always,
                 formatProbe: @escaping @Sendable (URL) -> AudioFormat = { AudioFormat(fileExtension: $0.pathExtension) }) {
         self.hashes = hashes
+        self.hashing = hashing
         self.formatProbe = formatProbe
     }
 
@@ -85,8 +102,14 @@ public struct LibraryManifestBuilder: Sendable {
         guard Self.isOffered(album) else { throw BuildError.nothingToSend }
         let encoded = try PortableAlbumCodec.encode(album)
         let files = try PortableAlbumCodec.audioURLs(of: album).enumerated().map { i, url in
-            let d = try hashes.digest(of: url)
-            return FileEntry(index: i, name: url.lastPathComponent, size: d.size, sha256: d.sha256, format: formatProbe(url))
+            let (size, sha): (Int64, String)
+            switch hashing {
+            case .always: (size, sha) = try hashes.digest(of: url)
+            case .ifCached:
+                let d = try hashes.cachedDigest(of: url)
+                (size, sha) = (d.size, d.sha256 ?? "")
+            }
+            return FileEntry(index: i, name: url.lastPathComponent, size: size, sha256: sha, format: formatProbe(url))
         }
         let cover = encoded.artwork.map { CoverEntry(size: Int64($0.count), sha256: FileDigest.sha256(of: $0)) }
         return AlbumEntry(id: album.id, source: album.portableSource, title: album.title, artist: album.artist,
@@ -116,9 +139,10 @@ public struct LibraryManifestBuilder: Sendable {
         return (LibraryManifest(device: device, albums: entries, playlists: lists), skipped)
     }
 
-    /// SHA-256 over `name|size|sha256` lines.
+    /// SHA-256 over `name|size` lines. File hashes are left out on purpose: with `.ifCached`
+    /// they fill in over time, and the album mustn't look "newer" just because they did.
     public static func contentHash(of files: [FileEntry]) -> String {
-        let lines = files.map { "\($0.name)|\($0.size)|\($0.sha256)" }.joined(separator: "\n")
+        let lines = files.map { "\($0.name)|\($0.size)" }.joined(separator: "\n")
         return FileDigest.sha256(of: Data(lines.utf8))
     }
 

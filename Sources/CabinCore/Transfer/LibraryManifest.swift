@@ -50,7 +50,7 @@ public struct AlbumEntry: Codable, Sendable, Equatable, Identifiable {
     public var files: [FileEntry]
     /// One file stored as the album's `url` (a plain single-file import).
     public var singleFile: Bool
-    /// SHA-256 over the files' names, sizes and hashes. Changes when any file changes.
+    /// SHA-256 over the files' names and sizes (`LibraryManifestBuilder.contentHash`).
     public var contentHash: String
 
     public init(id: UUID, source: PortableAlbumSource, title: String, artist: String, dedupeKey: String,
@@ -86,7 +86,8 @@ public struct FileEntry: Codable, Sendable, Equatable {
     /// The file name on the sender, used as the name on the receiver.
     public var name: String
     public var size: Int64
-    /// Lowercase hex SHA-256 of the original bytes.
+    /// Lowercase hex SHA-256 of the original bytes, or empty when the sender hadn't hashed it
+    /// yet (`FileBegin` always carries it).
     public var sha256: String
     public var format: AudioFormat
 

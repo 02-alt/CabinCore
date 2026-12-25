@@ -82,7 +82,7 @@ public struct FileBegin: Codable, Sendable, Equatable {
 
 public struct TransferFailure: Codable, Sendable, Equatable, Error {
     public enum Code: String, Codable, Sendable {
-        case notFound, rangeNotSatisfiable, unsupportedVersion, busy, cancelled, notTrusted, internalError
+        case notFound, rangeNotSatisfiable, unsupportedVersion, unsupportedEncoding, busy, cancelled, notTrusted, internalError
     }
     public var requestID: UInt32?
     public var code: Code
