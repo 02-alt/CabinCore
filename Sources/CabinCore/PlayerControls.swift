@@ -1,7 +1,7 @@
 import Foundation
 
-/// Pure helpers shared by every player surface (NowPlaying, PlayerBar, the two mini players).
-/// These were previously re-typed verbatim in each view — the scroll-wheel nudge math
+/// Pure helpers shared by every player surface (NowPlaying, PlayerBar, the two mini players,
+/// Art mode). These were previously re-typed verbatim in each view — the scroll-wheel nudge math
 /// alone was copy-pasted six times — so a tweak to the feel had to be found in 4–5 files. Kept as
 /// pure functions so the fiddly bits (the scroll divisor, the mm:ss formatting, the volume-glyph
 /// ladder) live once and are unit-testable without mounting any view.

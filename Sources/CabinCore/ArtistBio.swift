@@ -1,10 +1,27 @@
 import Foundation
 
 /// A fetched artist description with its provenance (for attribution).
-public struct ArtistBio: Codable, Equatable {
+public struct ArtistBio: Codable, Equatable, Sendable {
     public let text: String
     public let sourceName: String    // e.g. "Wikipedia"
     public let sourceURL: String?
+    public init(text: String, sourceName: String, sourceURL: String?) {
+        self.text = text; self.sourceName = sourceName; self.sourceURL = sourceURL
+    }
+}
+
+/// Extra bio sources an app can plug into `ArtistBioService.bio` — ones that need app types
+/// (a signed-in Bandcamp client, a user API key) and so can't live in this package.
+public struct BioSources: Sendable {
+    /// The artist's own page (e.g. their Bandcamp band-page bio): tried after Wikipedia, before
+    /// Genius. Also tried on a cached miss, since an earlier lookup may have run without it.
+    public var own: (@Sendable () async -> ArtistBio?)?
+    /// Tried last, after Genius (e.g. Last.fm).
+    public var lastResort: (@Sendable () async -> ArtistBio?)?
+    public init(own: (@Sendable () async -> ArtistBio?)? = nil,
+                lastResort: (@Sendable () async -> ArtistBio?)? = nil) {
+        self.own = own; self.lastResort = lastResort
+    }
 }
 
 /// Disk-cached artist descriptions.
@@ -27,11 +44,20 @@ public enum ArtistBioService {
     /// Cached-or-fetched bio for an artist. `ownedAlbumTitles` are album titles the user owns by
     /// this artist — used to corroborate a name-based Wikipedia match.
     @MainActor
-    public static func bio(artist: String, ownedAlbumTitles: [String]) async -> ArtistBio? {
+    public static func bio(artist: String, ownedAlbumTitles: [String],
+                           sources: BioSources = BioSources()) async -> ArtistBio? {
         let key = artist.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else { return nil }
-        if let hit = BioStore.shared.cached(key) { return hit.text.isEmpty ? nil : hit }
-        let bio = await fetch(artist: artist, owned: ownedAlbumTitles)
+        if let hit = BioStore.shared.cached(key) {
+            if !hit.text.isEmpty { return hit }
+            // Cached miss — but the artist's own page may not have been available back then.
+            if let own = sources.own, let b = await own() {
+                BioStore.shared.store(b, for: key)
+                return b
+            }
+            return nil
+        }
+        let bio = await fetch(artist: artist, owned: ownedAlbumTitles, sources: sources)
         BioStore.shared.store(bio ?? ArtistBio(text: "", sourceName: "", sourceURL: nil), for: key)
         return bio
     }
@@ -100,15 +126,18 @@ public enum ArtistBioService {
 
     // MARK: Fetch pipeline
 
-    private static func fetch(artist: String, owned: [String]) async -> ArtistBio? {
+    private static func fetch(artist: String, owned: [String], sources: BioSources) async -> ArtistBio? {
         if let b = await resolveOne(artist, owned: owned) { return b }
         // Collaboration string ("A & B", "A, B x C") → try each member; return the first notable one.
         let parts = splitArtists(artist)
         if parts.count > 1 {
             for name in parts { if let b = await resolveOne(name, owned: owned) { return b } }
         }
+        // The artist's own page, when the app supplies one (best for self-released artists).
+        if let own = sources.own, let b = await own() { return b }
         // Tier 3: Genius artist description (broader indie coverage than Wikipedia).
         if let g = await GeniusService.artistDescription(artist: artist) { return g }
+        if let last = sources.lastResort, let b = await last() { return b }
         return nil
     }
 
@@ -212,6 +241,13 @@ public final class BioStore {
         if let d = UserDefaults.standard.data(forKey: key),
            let m = try? JSONDecoder().decode([String: ArtistBio].self, from: d) {
             map = m
+        } else if let d = UserDefaults.standard.data(forKey: "yoin.artistBios.v2"),
+                  let m = try? JSONDecoder().decode([String: ArtistBio].self, from: d) {
+            // The iPhone app's older cache. Its Genius bios were already whole-name matched.
+            map = m
+            if let d = try? JSONEncoder().encode(map) { UserDefaults.standard.set(d, forKey: key) }
+            UserDefaults.standard.removeObject(forKey: "yoin.artistBios.v2")
+            UserDefaults.standard.set(true, forKey: "cabin.artistBios.geniusRecheck.v1")
         } else { map = [:] }
         // One-time: Genius bios were matched by substring (Ciara's bio for "Ciarán"); drop them
         // so they're looked up again with whole-name matching.
