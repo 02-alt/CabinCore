@@ -129,6 +129,21 @@ public struct CatalogClient: Sendable {
         return Self.parseAppleSearch(d)
     }
 
+    /// Every album of an artist in Apple's catalogue (Lookup by artist id). The Search API leaves
+    /// out Apple Music exclusives (Frank Ocean's Blonde), but the artist's album list has them.
+    public func appleArtistAlbums(artist: String, country: String? = nil) async -> [CatalogRelease] {
+        var q: [URLQueryItem] = [.init(name: "term", value: artist), .init(name: "entity", value: "musicArtist"),
+                                 .init(name: "limit", value: "5")]
+        if let country { q.append(.init(name: "country", value: country)) }
+        guard let d = await get("https://itunes.apple.com/search", q),
+              let id = Self.parseAppleArtists(d).first(where: { AlbumMatch.artistsMatch($0.name, artist) })?.id else { return [] }
+        var l: [URLQueryItem] = [.init(name: "id", value: String(id)), .init(name: "entity", value: "album"),
+                                 .init(name: "limit", value: "200")]
+        if let country { l.append(.init(name: "country", value: country)) }
+        guard let albums = await get("https://itunes.apple.com/lookup", l) else { return [] }
+        return Self.parseAppleSearch(albums)
+    }
+
     // MARK: MusicBrainz
 
     /// One release with its tracklist (lengths), labels and genres.
@@ -210,6 +225,14 @@ extension CatalogClient {
     static func parseAppleSearch(_ data: Data) -> [CatalogRelease] {
         guard let r = try? JSONDecoder().decode(AppleResponse.self, from: data) else { return [] }
         return r.results.filter { $0.wrapperType == "collection" }.compactMap { $0.release(duration: nil) }
+    }
+
+    static func parseAppleArtists(_ data: Data) -> [(id: Int, name: String)] {
+        guard let r = try? JSONDecoder().decode(AppleResponse.self, from: data) else { return [] }
+        return r.results.compactMap { a in
+            guard a.wrapperType == "artist", let id = a.artistId, let n = a.artistName else { return nil }
+            return (id, n)
+        }
     }
 
     static func parseMBRelease(_ data: Data) -> CatalogRelease? {
@@ -368,19 +391,56 @@ public struct ReleaseMatcher: Sendable {
         let title = local.title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty else { return [] }
         let artist = local.artist.flatMap { AlbumMatch.isUsableArtist($0) ? $0 : nil }
-        async let apple = client.appleSearch([artist, title].compactMap { $0 }.joined(separator: " "))
+        async let apple = appleHits(title: title, artist: artist)
         let mb = await client.musicBrainzSearch(title: title, artist: artist)
         let hits = mb + (await apple)
         return await rescoreTop(hits, local: local)
     }
 
-    /// The Fix Match sheet's search: free text, scored against the album when we know it.
-    public func candidates(query: String, local: AlbumFingerprint?) async -> [ScoredRelease] {
+    /// iTunes Search, plus the artist's album list when the search has no album with this title
+    /// (Search omits Apple Music exclusives; Lookup doesn't).
+    func appleHits(title: String, artist: String?, term: String? = nil) async -> [CatalogRelease] {
+        let hits = await client.appleSearch(term ?? [artist, title].compactMap { $0 }.joined(separator: " "))
+        guard let artist else { return hits }
+        func agrees(_ r: CatalogRelease) -> Bool {
+            MatchScore.titlePart(title, r.title) >= 0.5 && AlbumMatch.artistsMatch(r.artist, artist)
+        }
+        if hits.contains(where: agrees) { return hits }
+        let extra = await client.appleArtistAlbums(artist: artist).filter { $0.trackCount ?? 0 > 1 && agrees($0) }
+        return Array(extra.prefix(5)) + hits
+    }
+
+    /// The Fix Match text split into title and artist when it contains the album's artist
+    /// ("Frank Ocean Blonde" → "Blonde" by "Frank Ocean"), so the search can be fielded.
+    /// Free text in MusicBrainz matches words anywhere: singles titled "Frank Ocean" outrank Blonde.
+    public static func splitQuery(_ query: String, artist: String?) -> (title: String, artist: String)? {
+        guard let artist, AlbumMatch.isUsableArtist(artist),
+              let r = query.range(of: artist, options: [.caseInsensitive, .diacriticInsensitive]) else { return nil }
+        let rest = (String(query[..<r.lowerBound]) + " " + String(query[r.upperBound...]))
+            .trimmingCharacters(in: CharacterSet(charactersIn: " -–—:·/").union(.whitespaces))
+        return rest.isEmpty ? nil : (rest, artist)
+    }
+
+    /// The Fix Match sheet's search, scored against the album when we know it. When the text
+    /// contains the album's artist the MusicBrainz query is fielded; the release the files' ids
+    /// point to (if any) is always offered.
+    public func candidates(query: String, local: AlbumFingerprint?,
+                           ids: AlbumIdentifiers = AlbumIdentifiers()) async -> [ScoredRelease] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return [] }
-        async let apple = client.appleSearch(q)
-        let mb = await client.musicBrainzSearch(query: q)
-        let hits = mb + (await apple)
+        let split = Self.splitQuery(q, artist: local?.artist)
+        async let apple = appleHits(title: split?.title ?? q, artist: split?.artist, term: q)
+        var hits: [CatalogRelease]
+        if let split {
+            hits = await client.musicBrainzSearch(title: split.title, artist: split.artist)
+        } else {
+            hits = await client.musicBrainzSearch(query: q)
+        }
+        hits += await apple
+        if !ids.isEmpty, let (exact, _) = await resolveExact(local: local ?? AlbumFingerprint(title: q), ids: ids) {
+            hits.removeAll { $0.id == exact.id }
+            hits.insert(exact, at: 0)
+        }
         guard let local else {
             let neutral = MatchScore.score(AlbumFingerprint(title: ""), AlbumFingerprint(title: ""))
             return hits.map { ScoredRelease(release: $0, score: neutral) }
@@ -463,6 +523,7 @@ private struct AppleResponse: Decodable {
     struct Item: Decodable {
         var wrapperType: String?
         var kind: String?
+        var artistId: Int?
         var collectionId: Int?
         var collectionName: String?
         var artistName: String?

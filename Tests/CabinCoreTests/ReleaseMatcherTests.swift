@@ -109,6 +109,45 @@ final class ReleaseMatcherTests: XCTestCase {
         XCTAssertEqual(out.release?.musicbrainzID, "ram10", "offered first in Fix Match")
     }
 
+    /// Regression: Blonde is an Apple Music exclusive, so the iTunes Search API returns only
+    /// Frank Ocean's singles, and free text in MusicBrainz matches singles titled "Frank Ocean".
+    func testBlondeIsFoundThroughTheArtistsAlbums() async {
+        let net = FakeNet()
+        net.on("itunes.apple.com/search", "musicArtist") {
+            json(["results": [["wrapperType": "artist", "artistId": 442122051, "artistName": "Frank Ocean"]]])
+        }
+        net.on("itunes.apple.com/search") { appleSearch([(1444860879, "Swim Good - Single", "Frank Ocean", 1, 2011),
+                                                         (1276055312, "Provider - Single", "Frank Ocean", 1, 2017)]) }
+        net.on("itunes.apple.com/lookup", "id=442122051", "entity=album") {
+            json(["results": [["wrapperType": "artist", "artistId": 442122051, "artistName": "Frank Ocean"],
+                              ["wrapperType": "collection", "collectionId": 1146195596, "collectionName": "Blonde",
+                               "artistName": "Frank Ocean", "trackCount": 17, "releaseDate": "2016-08-20T07:00:00Z"],
+                              ["wrapperType": "collection", "collectionId": 1440765580, "collectionName": "channel ORANGE",
+                               "artistName": "Frank Ocean", "trackCount": 17, "releaseDate": "2012-07-10T07:00:00Z"]]])
+        }
+        net.on("itunes.apple.com/lookup", "id=1146195596") { appleLookup(id: 1146195596, "Blonde", "Frank Ocean", 17, 2016, ms: 3_608_000) }
+        // MusicBrainz busy: no results from it at all.
+        let m = ReleaseMatcher(client: CatalogClient(fetch: net.fetch))
+        let local = AlbumFingerprint(title: "Blonde", artist: "Frank Ocean", trackCount: 17, duration: 3607)
+        let found = await m.candidates(query: "Frank Ocean Blonde", local: local)
+        XCTAssertEqual(found.first?.release.title, "Blonde")
+        XCTAssertEqual(found.first?.score.verdict, .apply)
+        XCTAssertTrue(net.asked("query=release:%22Blonde%22%20AND%20artist:%22Frank%20Ocean%22")
+                      || net.asked("query=release:%22Blonde%22"), "the sheet's text is fielded")
+        // The automatic path finds it the same way.
+        let out = await m.match(local: local, ids: AlbumIdentifiers())
+        XCTAssertEqual(out.kind, .confident)
+        XCTAssertEqual(out.release?.appleAlbumID, "1146195596")
+    }
+
+    func testSplitQuery() {
+        XCTAssertEqual(ReleaseMatcher.splitQuery("Frank Ocean Blonde", artist: "Frank Ocean")?.title, "Blonde")
+        XCTAssertEqual(ReleaseMatcher.splitQuery("Sigur Rós – ( )", artist: "Sigur Ros")?.title, "( )")
+        XCTAssertNil(ReleaseMatcher.splitQuery("Blonde", artist: "Frank Ocean"))
+        XCTAssertNil(ReleaseMatcher.splitQuery("Frank Ocean", artist: "Frank Ocean"))
+        XCTAssertNil(ReleaseMatcher.splitQuery("xtal", artist: "Unknown Artist"))
+    }
+
     func testParsersReadRealShapes() {
         let r = CatalogClient.parseAppleLookup(appleLookup(id: 1146195596, "Blonde", "Frank Ocean", 17, 2016, ms: 3_608_000))
         XCTAssertEqual(r?.trackCount, 17)
