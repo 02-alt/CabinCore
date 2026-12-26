@@ -1,7 +1,8 @@
 # Mac → iPhone transfer (CabinCore/Transfer)
 
-The shared core of the Wi-Fi transfer: model, wire and trust. No UI and no app wiring yet.
-The Mac side (listener, Settings › iPhone) and the iPhone side (browse, download engine) build on this.
+The shared core of the Wi-Fi transfer: model, wire, trust, push, formats and the `.cabinalbum` file. No UI.
+The Mac side (listener, Settings › iPhone, Send to iPhone) and the iPhone side (browse, download engine, Received)
+build on this.
 
 ## Model (S1)
 
@@ -33,6 +34,52 @@ The Mac side (listener, Settings › iPhone) and the iPhone side (browse, downlo
   whole file, then an atomic move).
 - Bonjour: `_cabin-sync._tcp` is the library listener. `_cabin-pair._tcp` is the pairing listener, up only while a
   code is on screen. The TXT record carries only the device id and name.
+
+## Push (0.2.0)
+
+The Mac sends albums ("Send to iPhone") over the same listener and trust. The iPhone can't be reached
+unannounced (no listener, suspended in the background), so it opens the channel:
+
+1. **Subscribe.** While Cabin is in front and a trusted Mac is on Bonjour, the iPhone keeps one connection open:
+   `hello ⇄ hello`, then `subscribe`; the Mac answers `subscribed` (`TransferClient.subscribe()`). A Mac from before
+   push drops the connection on the unknown message, so `subscribe()` throws `pushUnsupported`: just don't offer
+   push from that Mac. Reconnect and subscribe again when the connection ends (Mac quit, sharing off, Wi-Fi gone).
+   The newest connection per device wins.
+2. **Offer.** `TransferServer.send(_:to:)` sends a `PushOffer`: self-contained `AlbumEntry`s (the same rules as the
+   pull: imported albums with files), `PlaylistEntry`s already trimmed to those albums, and the Mac's
+   `TransferOptions`. The iPhone reads it with `nextPush()`.
+3. **Reply.** `pushReply(accepted:)`. Trusted Macs are accepted without asking; turn down with a `message`
+   (e.g. "Not enough space on iPhone"), which the Mac shows. Accepting shows "Receiving from Mac…".
+4. **Fetch.** The iPhone pulls each album exactly like a pull from "On your Mac": download connections,
+   `requestFile` with `file.encoding(for: offer.options)`, `requestCover`, `.partial` resume, `AlbumMatcher` to skip
+   or attach, the same merge into the library and the same Received screen. The push connection carries only push
+   messages.
+5. **Progress.** `report(PushProgress)` on the push connection: `.receiving` with bytes about once a second, then
+   one final state per album (`.received`, `.alreadyOnDevice`, `.failed` with a message). The Mac's queue sheet is
+   driven by these.
+6. **Cancel.** Either side sends `pushCancel(offerID)` (`TransferServer.cancel(offer:on:)`, `cancelPush(_:)`;
+   arrives as `PushEvent.cancelled`). The iPhone keeps what already arrived and stops the rest.
+
+No protocol version bump: only a subscribed peer ever sees a push message, so earlier iPhones and Macs keep working.
+
+## Formats (0.2.0)
+
+- `LibraryManifest.options` / `PushOffer.options` carry the Mac's Settings › iPhone choice (WAV/AIFF → ALAC always,
+  optional "Save space" → AAC 256). Ask for `file.encoding(for: options)` and save under
+  `file.deliveredName(for:)`; manifests without `options` (before 0.2.0) serve originals only.
+- `TransferLibrary.file(album:index:encoding:)` is the hook: the Mac converts with AVFoundation into a cache and
+  serves the copy (the original is never touched). `FileBegin` carries the converted name (`.m4a`), size and
+  SHA-256; resume works on the cached copy. The default implementation serves originals and answers anything else
+  with `unsupportedEncoding`.
+
+## `.cabinalbum` (0.2.0)
+
+`CabinAlbumArchive.write(_:to:)` makes the file "Share › AirDrop" and "Export as Cabin Album…" send, in the format
+the iPhone's `AlbumArchive` reads: an uncompressed zip (stored entries, UTF-8 names, no ZIP64, under 4 GB) with
+`manifest.json` (`{"version": 1, "album": <PortableAlbumCodec JSON>, "files": [...], "cover": "cover.jpg"}`), the
+cover (`cover.jpg`, or `cover.png`) and the audio files in play order under plain, unique names. UTI
+`com.cabin.album` (exported by both apps), extension `.cabinalbum`, conforming to `public.data` + `public.content`,
+never `public.zip-archive`.
 
 ## Trust (S3)
 
