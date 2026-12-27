@@ -18,6 +18,8 @@ public final class TransferClient: Sendable {
     public enum ClientError: Error, Equatable {
         case noKeys
         case unexpectedReply(String)
+        /// The Mac's Cabin predates push (it closed the connection on `subscribe`).
+        case pushUnsupported
     }
 
     /// Try each key in order (best first, from `TransferTrust.clientKeys`), then say hello.
@@ -122,6 +124,60 @@ public final class TransferClient: Sendable {
             }
         }
     }
+}
+
+// MARK: - Push (iPhone side)
+
+/// What arrives on a push connection.
+public enum PushEvent: Sendable, Equatable {
+    case offer(PushOffer)
+    /// The Mac stopped an offer; keep what already arrived.
+    case cancelled(offerID: UUID)
+}
+
+extension TransferClient {
+    /// Turn this connection into the push connection: the Mac may send offers on it from now on.
+    /// Keep it open while Cabin is in front, and use other connections for the downloads (this
+    /// one only carries push messages). Throws `ClientError.pushUnsupported` for a Mac without push.
+    public func subscribe(timeout: TimeInterval = 10) async throws {
+        try await connection.send(.subscribe)
+        let c = connection
+        let watchdog = Task {
+            try await Task.sleep(for: .seconds(timeout))
+            c.cancel()
+        }
+        defer { watchdog.cancel() }
+        while true {
+            let message: TransferMessage
+            do { message = try await connection.receive() } catch { throw ClientError.pushUnsupported }
+            switch message {
+            case .control(.subscribed): return
+            case .control(.failure(let f)): throw f
+            default: continue
+            }
+        }
+    }
+
+    /// Wait for the next offer or cancel. Throws when the connection ends (Mac quit, sharing
+    /// off, Wi-Fi gone): reconnect and subscribe again when the Mac shows up.
+    public func nextPush() async throws -> PushEvent {
+        while true {
+            switch try await connection.receive() {
+            case .control(.pushOffer(let o)): return .offer(o)
+            case .control(.pushCancel(let id)): return .cancelled(offerID: id)
+            default: continue
+            }
+        }
+    }
+
+    /// Accept (show "Receiving from Mac…") or turn down an offer.
+    public func reply(_ reply: PushReply) async throws { try await connection.send(.pushReply(reply)) }
+
+    /// Report an album's progress: `.receiving` now and then (bytes), then one final state.
+    public func report(_ progress: PushProgress) async throws { try await connection.send(.pushProgress(progress)) }
+
+    /// The user stopped receiving on the iPhone.
+    public func cancelPush(_ offerID: UUID) async throws { try await connection.send(.pushCancel(offerID: offerID)) }
 }
 
 /// Request ids for one client.
