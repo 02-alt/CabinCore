@@ -20,7 +20,7 @@ public struct PlayEvent: Codable, Sendable {
     /// sync existed, and new local plays). Optional, so older logs decode unchanged.
     public var device: String? = nil
 
-    public init(albumID: UUID?, albumTitle: String, artist: String, trackTitle: String, date: Date,
+    public init(albumID: UUID? = nil, albumTitle: String, artist: String, trackTitle: String, date: Date,
                 seconds: Double, duration: Double, device: String? = nil) {
         self.albumID = albumID; self.albumTitle = albumTitle; self.artist = artist
         self.trackTitle = trackTitle; self.date = date; self.seconds = seconds
