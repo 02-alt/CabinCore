@@ -70,7 +70,7 @@ public struct AlbumMatchOutcome: Equatable, Sendable {
 /// `MusicBrainzThrottle`), Cover Art Archive. The network is injected so tests run offline.
 public struct CatalogClient: Sendable {
     public typealias Fetch = @Sendable (URL) async -> Data?
-    public static let userAgent = "Cabin/1.0 (+https://github.com/02-alt/bandcamp-player)"
+    public static let userAgent = CabinHTTP.userAgent
 
     private let fetch: Fetch
 

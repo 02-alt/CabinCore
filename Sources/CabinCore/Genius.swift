@@ -75,18 +75,6 @@ public enum GeniusService {
 
     // MARK: Search / match
 
-    /// The Genius song id for an artist+title whose primary artist matches (namesake guard).
-    private static func songID(artist: String, title: String) async -> Int? {
-        let q = "\(title) \(artist)"
-        guard let hits = await searchHits(q) else { return nil }
-        for h in hits {
-            guard let r = h["result"] as? [String: Any],
-                  let pa = r["primary_artist"] as? [String: Any] else { continue }
-            if nameMatches(pa["name"] as? String, artist), let id = r["id"] as? Int { return id }
-        }
-        return nil
-    }
-
     private static func searchHits(_ q: String) async -> [[String: Any]]? {
         guard let enc = q.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
               let resp = await get("search?q=\(enc)") else { return nil }
@@ -123,8 +111,9 @@ public enum GeniusService {
     /// GET an api.genius.com path, returning the `response` object.
     private static func get(_ path: String) async -> [String: Any]? {
         guard let token, let url = URL(string: "https://api.genius.com/\(path)") else { return nil }
-        var req = URLRequest(url: url)
+        var req = URLRequest(url: url, timeoutInterval: 15)
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        req.setValue(CabinHTTP.userAgent, forHTTPHeaderField: "User-Agent")
         guard let (data, resp) = try? await URLSession.shared.data(for: req),
               (resp as? HTTPURLResponse)?.statusCode == 200,
               let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
