@@ -18,11 +18,14 @@ public struct LibraryManifest: Codable, Sendable, Equatable {
     public var generatedAt: Date
     public var albums: [AlbumEntry]
     public var playlists: [PlaylistEntry]
+    /// The sender's format choice (Settings › iPhone on the Mac): ask for
+    /// `file.encoding(for: options)`. Absent from senders before 0.2.0, which only serve originals.
+    public var options: TransferOptions?
 
     public init(version: Int = LibraryManifest.currentVersion, device: TransferDevice, generatedAt: Date = Date(),
-                albums: [AlbumEntry], playlists: [PlaylistEntry]) {
+                albums: [AlbumEntry], playlists: [PlaylistEntry], options: TransferOptions? = nil) {
         self.version = version; self.device = device; self.generatedAt = generatedAt
-        self.albums = albums; self.playlists = playlists
+        self.albums = albums; self.playlists = playlists; self.options = options
     }
 
     public func album(_ id: UUID) -> AlbumEntry? { albums.first { $0.id == id } }
