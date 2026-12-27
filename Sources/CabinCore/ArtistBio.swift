@@ -35,7 +35,6 @@ public struct BioSources: Sendable {
 ///      That album-title corroboration is what rules out a same-named non-music page.
 /// If neither passes we return nil (a caller can fall back to the Bandcamp band-page bio).
 public enum ArtistBioService {
-    private static let ua = "Cabin (+https://github.com/02-alt/bandcamp-player)"
     private static let musicWords = ["musician", "band", "singer", "rapper", "producer", "dj",
         "musical", "songwriter", "record producer", "duo", "composer", "instrumentalist",
         "recording artist", "girl group", "boy band", "rock group"]
@@ -56,8 +55,14 @@ public enum ArtistBioService {
             }
             return nil
         }
-        let bio = await fetch(artist: artist, owned: ownedAlbumTitles, sources: sources)
-        BioStore.shared.store(bio ?? ArtistBio(text: "", sourceName: "", sourceURL: nil), for: key)
+        let health = LookupHealth()
+        let bio = await LookupHealth.$current.withValue(health) {
+            await fetch(artist: artist, owned: ownedAlbumTitles, sources: sources)
+        }
+        // Remember a miss only when every source answered; offline, it's asked again next time.
+        if bio != nil || !health.failed {
+            BioStore.shared.store(bio ?? ArtistBio(text: "", sourceName: "", sourceURL: nil), for: key)
+        }
         return bio
     }
 
@@ -71,8 +76,11 @@ public enum ArtistBioService {
         guard !a.isEmpty, !t.isEmpty else { return nil }
         let key = "album::\(a.lowercased())::\(t.lowercased())"
         if let hit = BioStore.shared.cached(key) { return hit.text.isEmpty ? nil : hit }
-        let bio = await fetchAlbum(artist: a, album: t)
-        BioStore.shared.store(bio ?? ArtistBio(text: "", sourceName: "", sourceURL: nil), for: key)
+        let health = LookupHealth()
+        let bio = await LookupHealth.$current.withValue(health) { await fetchAlbum(artist: a, album: t) }
+        if bio != nil || !health.failed {
+            BioStore.shared.store(bio ?? ArtistBio(text: "", sourceName: "", sourceURL: nil), for: key)
+        }
         return bio
     }
 
@@ -216,14 +224,19 @@ public enum ArtistBioService {
         return slug.removingPercentEncoding?.replacingOccurrences(of: "_", with: " ")
     }
 
+    /// GET JSON. A 404 (no such page) is a definite miss; no response, 429 or 5xx is transient
+    /// and marks the current lookup as failed so its empty result isn't cached.
     private static func getJSON(_ urlStr: String) async -> Any? {
         guard let url = URL(string: urlStr) else { return nil }
         // MusicBrainz allows ~1 request/second across the whole app — share the album matcher's
         // and the collection map's throttle rather than adding a burst on top of theirs.
         if url.host == "musicbrainz.org" { await MusicBrainzThrottle.shared.wait() }
-        var req = URLRequest(url: url)
-        req.setValue(ua, forHTTPHeaderField: "User-Agent")
-        guard let (data, _) = try? await URLSession.shared.data(for: req) else { return nil }
+        var req = URLRequest(url: url, timeoutInterval: 15)
+        req.setValue(CabinHTTP.userAgent, forHTTPHeaderField: "User-Agent")
+        let result = try? await URLSession.shared.data(for: req)
+        if CabinHTTP.isTransient(result?.1) { LookupHealth.current?.markFailed(); return nil }
+        guard let (data, resp) = result, let http = resp as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode) else { return nil }
         return try? JSONSerialization.jsonObject(with: data)
     }
 }

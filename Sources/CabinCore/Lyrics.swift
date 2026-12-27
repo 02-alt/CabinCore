@@ -75,7 +75,6 @@ public enum LRC {
 /// misses — on disk so each track hits the network at most once.
 public enum LyricsService {
     private static let session = URLSession(configuration: .default)
-    private static let userAgent = "Cabin (+https://github.com/02-alt/bandcamp-player)"
 
     /// Synced lyrics for a track, or nil if LRCLIB has none. `durationSec` sharpens the exact-match
     /// endpoint; a fuzzy search is used as a fallback. Results are memoised on disk via `LyricsStore`.
@@ -86,9 +85,16 @@ public enum LyricsService {
             // Imported plain text (no timestamps) is shown untimed rather than dropped.
             return cached.isEmpty ? nil : (LRC.parse(cached) ?? .plain(cached))
         }
-        let raw = await fetch(artist: artist, title: title, album: album, durationSec: durationSec)
-        LyricsStore.shared.store(raw ?? "", for: key)             // "" marks a miss
-        LyricsStore.shared.save()
+        let health = LookupHealth()
+        let raw = await LookupHealth.$current.withValue(health) {
+            await fetch(artist: artist, title: title, album: album, durationSec: durationSec)
+        }
+        // "" marks a miss — but only when LRCLIB actually answered. A miss while offline (or
+        // while LRCLIB is down) is asked again next time instead of hiding the lyrics for good.
+        if raw != nil || !health.failed {
+            LyricsStore.shared.store(raw ?? "", for: key)
+            LyricsStore.shared.save()
+        }
         return raw.flatMap(LRC.parse)
     }
 
@@ -112,11 +118,15 @@ public enum LyricsService {
         return results.first(where: { !($0.syncedLyrics ?? "").isEmpty })?.syncedLyrics
     }
 
+    /// A 404 from `/api/get` is a definite "not there"; no response, 429 or 5xx marks the
+    /// lookup as failed (see `LookupHealth`) so the miss isn't cached.
     private static func get<T: Decodable>(_ url: URL) async throws -> T {
-        var req = URLRequest(url: url)
-        req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        var req = URLRequest(url: url, timeoutInterval: 15)
+        req.setValue(CabinHTTP.userAgent, forHTTPHeaderField: "User-Agent")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
-        let (data, resp) = try await session.data(for: req)
+        let result = try? await session.data(for: req)
+        if CabinHTTP.isTransient(result?.1) { LookupHealth.current?.markFailed() }
+        guard let (data, resp) = result else { throw URLError(.notConnectedToInternet) }
         if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             throw URLError(.badServerResponse)
         }
