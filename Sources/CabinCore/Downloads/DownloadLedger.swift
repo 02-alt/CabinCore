@@ -115,10 +115,21 @@ public struct DownloadLedger: Codable, Equatable, Sendable {
 
     public func job(forTask taskID: Int) -> BatchDownloadJob? { runningByTask[String(taskID)] }
 
-    /// The task finished transferring and its file was moved to staging.
+    /// The task finished transferring and its file was moved to staging. `recovered` is the job
+    /// the task itself carried (its description): used when the ledger lost the task — e.g. a
+    /// relaunch requeued it before the session delivered its events — so the file isn't lost.
     @discardableResult
-    public mutating func stage(taskID: Int, fileName: String, statusCode: Int, mimeType: String?) -> StagedDownload? {
-        guard let job = runningByTask.removeValue(forKey: String(taskID)) else { return nil }
+    public mutating func stage(taskID: Int, fileName: String, statusCode: Int, mimeType: String?,
+                               recovered: BatchDownloadJob? = nil) -> StagedDownload? {
+        let job: BatchDownloadJob
+        if let known = runningByTask.removeValue(forKey: String(taskID)) {
+            job = known
+        } else if let recovered, !staged.contains(where: { $0.job.id == recovered.id }) {
+            queued.removeAll { $0.id == recovered.id }
+            job = recovered
+        } else {
+            return nil
+        }
         let s = StagedDownload(job: job, fileName: fileName, statusCode: statusCode, mimeType: mimeType)
         staged.append(s)
         return s
@@ -175,6 +186,26 @@ public struct DownloadLedger: Codable, Equatable, Sendable {
         let jobs = lost.values.sorted { $0.title < $1.title }
         queued.insert(contentsOf: jobs, at: 0)
         return jobs
+    }
+}
+
+/// How much of an ordered batch fits on the device. Downloads land as a zip and are unzipped
+/// next to it, so the largest album needs room twice while it installs; `reserve` is kept free
+/// on top (the system needs space too).
+public enum DownloadBudget {
+    public static let defaultReserve: Int64 = 1_000_000_000
+
+    /// Bytes the whole batch needs: every album, plus the biggest one again, plus `reserve`.
+    public static func bytesNeeded(_ sizes: [Int64], reserve: Int64 = defaultReserve) -> Int64 {
+        guard !sizes.isEmpty else { return 0 }
+        return sizes.reduce(0, +) + (sizes.max() ?? 0) + reserve
+    }
+
+    /// How many albums from the front of `sizes` fit in `free` bytes.
+    public static func fittingCount(_ sizes: [Int64], free: Int64, reserve: Int64 = defaultReserve) -> Int {
+        var n = 0
+        while n < sizes.count, bytesNeeded(Array(sizes.prefix(n + 1)), reserve: reserve) <= free { n += 1 }
+        return n
     }
 }
 

@@ -149,6 +149,29 @@ final class DownloadLedgerTests: XCTestCase {
         XCTAssertEqual(ledger.job(forTask: 1)?.title, "kept")
     }
 
+    func testATaskTheLedgerLostStillStagesFromItsOwnJob() {
+        var ledger = DownloadLedger()
+        let j = job("relaunched")
+        ledger.enqueue([j])
+        ledger.start(ledger.nextBatch(size: 1)[0], taskID: 3)
+        ledger.reconcile(liveTaskIDs: [])            // relaunch before the events arrived
+        XCTAssertEqual(ledger.queued.map(\.id), [j.id])
+        let s = ledger.stage(taskID: 3, fileName: "r.download", statusCode: 200, mimeType: nil, recovered: j)
+        XCTAssertEqual(s?.job.id, j.id)
+        XCTAssertTrue(ledger.queued.isEmpty, "not downloaded twice")
+        XCTAssertNil(ledger.stage(taskID: 3, fileName: "dup", statusCode: 200, mimeType: nil, recovered: j))
+        XCTAssertNil(ledger.stage(taskID: 4, fileName: "x", statusCode: 200, mimeType: nil), "unknown, nothing to recover")
+    }
+
+    func testBudgetKeepsRoomForTheBiggestUnzipAndAReserve() {
+        let gb: Int64 = 1_000_000_000
+        XCTAssertEqual(DownloadBudget.bytesNeeded([]), 0)
+        XCTAssertEqual(DownloadBudget.bytesNeeded([gb, 2 * gb], reserve: 0), 5 * gb)
+        XCTAssertEqual(DownloadBudget.fittingCount([gb, gb, gb], free: 3 * gb, reserve: gb), 1)
+        XCTAssertEqual(DownloadBudget.fittingCount([gb, gb, gb], free: 5 * gb, reserve: gb), 3)
+        XCTAssertEqual(DownloadBudget.fittingCount([4 * gb, gb], free: 5 * gb, reserve: gb), 0)
+    }
+
     func testCancelDropsAlbumsEverywhere() {
         var ledger = DownloadLedger()
         let q = job("queued"), r = job("running"), s = job("staged"), keep = job("keep", trip: false)
