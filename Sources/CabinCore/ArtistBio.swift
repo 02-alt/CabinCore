@@ -13,10 +13,9 @@ public struct ArtistBio: Codable, Equatable, Sendable {
 /// Extra bio sources an app can plug into `ArtistBioService.bio` — ones that need app types
 /// (a signed-in Bandcamp client, a user API key) and so can't live in this package.
 public struct BioSources: Sendable {
-    /// The artist's own page (e.g. their Bandcamp band-page bio): tried after Wikipedia, before
-    /// Genius. Also tried on a cached miss, since an earlier lookup may have run without it.
+    /// The artist's own page (e.g. their Bandcamp band-page bio): tried after Wikipedia. Also tried on a cached miss, since an earlier lookup may have run without it.
     public var own: (@Sendable () async -> ArtistBio?)?
-    /// Tried last, after Genius (e.g. Last.fm).
+    /// Tried last (e.g. Last.fm, when the user has a key).
     public var lastResort: (@Sendable () async -> ArtistBio?)?
     public init(own: (@Sendable () async -> ArtistBio?)? = nil,
                 lastResort: (@Sendable () async -> ArtistBio?)? = nil) {
@@ -63,7 +62,7 @@ public enum ArtistBioService {
     }
 
     /// Cached-or-fetched description for an *album*: MusicBrainz release-group → Wikipedia, then a
-    /// guarded Wikipedia name lookup, then Genius. Used by the "About this album" panel when the
+    /// guarded Wikipedia name lookup. Used by the "About this album" panel when the
     /// source (e.g. Bandcamp) has no about text — so mainstream albums like Yeezus still get a blurb.
     @MainActor
     public static func albumDescription(artist: String, album: String) async -> ArtistBio? {
@@ -92,8 +91,7 @@ public enum ArtistBioService {
                 }
             }
         }
-        // Tier 3: Genius album description.
-        return await GeniusService.albumDescription(artist: artist, album: album)
+        return nil
     }
 
     /// The enwiki article title for an album, resolved through MusicBrainz release-group ID links.
@@ -135,8 +133,6 @@ public enum ArtistBioService {
         }
         // The artist's own page, when the app supplies one (best for self-released artists).
         if let own = sources.own, let b = await own() { return b }
-        // Tier 3: Genius artist description (broader indie coverage than Wikipedia).
-        if let g = await GeniusService.artistDescription(artist: artist) { return g }
         if let last = sources.lastResort, let b = await last() { return b }
         return nil
     }
@@ -222,6 +218,9 @@ public enum ArtistBioService {
 
     private static func getJSON(_ urlStr: String) async -> Any? {
         guard let url = URL(string: urlStr) else { return nil }
+        // MusicBrainz allows ~1 request/second across the whole app — share the album matcher's
+        // and the collection map's throttle rather than adding a burst on top of theirs.
+        if url.host == "musicbrainz.org" { await MusicBrainzThrottle.shared.wait() }
         var req = URLRequest(url: url)
         req.setValue(ua, forHTTPHeaderField: "User-Agent")
         guard let (data, _) = try? await URLSession.shared.data(for: req) else { return nil }
@@ -249,13 +248,13 @@ public final class BioStore {
             UserDefaults.standard.removeObject(forKey: "yoin.artistBios.v2")
             UserDefaults.standard.set(true, forKey: "cabin.artistBios.geniusRecheck.v1")
         } else { map = [:] }
-        // One-time: Genius bios were matched by substring (Ciara's bio for "Ciarán"); drop them
-        // so they're looked up again with whole-name matching.
-        let recheck = "cabin.artistBios.geniusRecheck.v1"
-        if !UserDefaults.standard.bool(forKey: recheck) {
+        // One-time: Genius bios are retired (Wikipedia covers them). Drop cached ones so the
+        // artist is looked up again through Wikipedia and the app's own sources.
+        let retired = "cabin.artistBios.geniusRetired.v1"
+        if !UserDefaults.standard.bool(forKey: retired) {
             map = map.filter { $0.value.sourceName != "Genius" }
             if let d = try? JSONEncoder().encode(map) { UserDefaults.standard.set(d, forKey: key) }
-            UserDefaults.standard.set(true, forKey: recheck)
+            UserDefaults.standard.set(true, forKey: retired)
         }
     }
 

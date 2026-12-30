@@ -1,7 +1,8 @@
 import Foundation
 
 /// Genius API client (read-only client access token, stored in the Keychain — never in source).
-/// Used for per-song credits (its strongest data) and, as a weak fallback, artist descriptions.
+/// Optional: used only when the user pastes a token, and only for per-song credits (its strongest
+/// data). Bios come from Wikipedia (`ArtistBioService`), not Genius.
 /// Lyrics are intentionally NOT sourced here (Genius forbids it; we use LRCLIB).
 /// One credit row — a role (heading) and the people in it.
 public struct GeniusCredit: Codable, Equatable, Sendable {
@@ -72,76 +73,12 @@ public enum GeniusService {
         return out.isEmpty ? .none : .found(out)
     }
 
-    // MARK: Artist description
-
-    public static func artistDescription(artist: String) async -> ArtistBio? {
-        var sid = await songID(artist: artist, title: artist)
-        if sid == nil { sid = await songID(artistOnly: artist) }
-        guard let sid,
-              let song = await get("songs/\(sid)?text_format=plain")?["song"] as? [String: Any],
-              let pa = song["primary_artist"] as? [String: Any],
-              nameMatches(pa["name"] as? String, artist),
-              let aid = pa["id"] as? Int,
-              let a = await get("artists/\(aid)?text_format=plain")?["artist"] as? [String: Any] else { return nil }
-        let text = ((a["description"] as? [String: Any])?["plain"] as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !text.isEmpty else { return nil }
-        return ArtistBio(text: text, sourceName: "Genius", sourceURL: a["url"] as? String)
-    }
-
-    // MARK: Album description
-
-    /// Genius's editorial description for an album (reached via one of its songs), or nil.
-    /// Used as a fallback for the "About this album" panel when Bandcamp has no about text.
-    public static func albumDescription(artist: String, album: String) async -> ArtistBio? {
-        guard let hits = await searchHits("\(album) \(artist)") else { return nil }
-        for h in hits {
-            guard let r = h["result"] as? [String: Any],
-                  let pa = r["primary_artist"] as? [String: Any],
-                  nameMatches(pa["name"] as? String, artist),
-                  let songID = r["id"] as? Int,
-                  let song = await get("songs/\(songID)?text_format=plain")?["song"] as? [String: Any],
-                  let alb = song["album"] as? [String: Any],
-                  let albID = alb["id"] as? Int,
-                  albumMatches(alb["name"] as? String, album),
-                  let a = await get("albums/\(albID)?text_format=plain")?["album"] as? [String: Any]
-            else { continue }
-            let text = ((a["description"] as? [String: Any])?["plain"] as? String)?
-                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            guard !text.isEmpty else { return nil }
-            return ArtistBio(text: text, sourceName: "Genius", sourceURL: a["url"] as? String)
-        }
-        return nil
-    }
-
-    /// Loose album-title match — tolerates "(Deluxe)", edition suffixes, punctuation.
-    private static func albumMatches(_ genius: String?, _ ours: String) -> Bool {
-        func norm(_ s: String) -> String {
-            s.folding(options: .diacriticInsensitive, locale: nil).lowercased()
-                .components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }.joined(separator: " ")
-        }
-        guard let g = genius.map(norm), !g.isEmpty else { return false }
-        let o = norm(ours)
-        return g == o || o.contains(g) || g.contains(o)
-    }
-
     // MARK: Search / match
 
     /// The Genius song id for an artist+title whose primary artist matches (namesake guard).
     private static func songID(artist: String, title: String) async -> Int? {
         let q = "\(title) \(artist)"
         guard let hits = await searchHits(q) else { return nil }
-        for h in hits {
-            guard let r = h["result"] as? [String: Any],
-                  let pa = r["primary_artist"] as? [String: Any] else { continue }
-            if nameMatches(pa["name"] as? String, artist), let id = r["id"] as? Int { return id }
-        }
-        return nil
-    }
-
-    /// Loosest search (artist only) — used to reach an artist page for the description fallback.
-    private static func songID(artistOnly artist: String) async -> Int? {
-        guard let hits = await searchHits(artist) else { return nil }
         for h in hits {
             guard let r = h["result"] as? [String: Any],
                   let pa = r["primary_artist"] as? [String: Any] else { continue }
